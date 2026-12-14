@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch Party</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+<style>
+  :root { --bg:#0e0f13; --panel:#171922; --line:#262a38; --txt:#e8eaf0; --dim:#8b90a1; --acc:#7c5cff; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--txt); font:15px/1.5 system-ui,Segoe UI,sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; }
+  #fileName { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  main { flex:1; display:flex; min-height:0; }
+  #playerWrap { flex:1; display:flex; flex-direction:column; min-width:0; background:#000; position:relative; }
+  video { flex:1; width:100%; min-height:0; background:#000; }
+  #status { position:absolute; top:12px; left:50%; transform:translateX(-50%); background:#000c; padding:8px 16px;
+    border-radius:8px; font-size:14px; display:none; z-index:5; }
+  #clickCatch { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
+    background:#000a; font-size:22px; cursor:pointer; z-index:6; }
+  .trackbar { display:flex; gap:16px; align-items:center; padding:8px 12px; background:var(--panel);
+    border-top:1px solid var(--line); font-size:13px; flex-wrap:wrap; }
+  .trackbar label { color:var(--dim); }
+  .trackbar button { background:#0e0f13; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:3px 9px; cursor:pointer; font-size:12px; }
+  .trackbar button:hover { border-color:var(--acc); }
+  select { background:#0e0f13; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font-size:13px; }
+  aside { width:280px; border-left:1px solid var(--line); background:var(--panel); padding:14px; overflow-y:auto; flex-shrink:0; }
+  aside h3 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:14px 0 8px; display:flex; justify-content:space-between; }
+  aside h3:first-child { margin-top:0; }
+  #lib { list-style:none; }
+  #lib li { padding:7px 10px; border-radius:8px; cursor:pointer; font-size:13px; word-break:break-all; }
+  #lib li:hover { background:#ffffff12; }
+  #lib li.active { background:var(--acc); color:#fff; }
+  #lib .empty { color:var(--dim); cursor:default; }
+  #viewersBox span { display:inline-block; background:#ffffff14; border-radius:20px; padding:3px 11px; margin:2px; font-size:13px; }
+  #refresh { background:none; border:none; color:var(--dim); cursor:pointer; font-size:14px; }
+  #toasts { position:fixed; bottom:18px; left:18px; z-index:20; display:flex; flex-direction:column; gap:6px; }
+  .toast { background:#1f2330ee; border:1px solid var(--line); border-radius:8px; padding:8px 14px; font-size:13px;
+    animation:fadein .2s; box-shadow:0 4px 16px #0008; }
+  @keyframes fadein { from { opacity:0; transform:translateY(6px); } }
+  #joinOverlay { position:fixed; inset:0; background:var(--bg); z-index:50; display:flex; align-items:center; justify-content:center; }
+  #joinOverlay .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:32px; width:320px; text-align:center; }
+  #joinOverlay input { width:100%; margin:16px 0 12px; padding:10px; border-radius:8px; border:1px solid var(--line);
+    background:#0e0f13; color:var(--txt); font-size:15px; }
+  #joinOverlay button { width:100%; padding:10px; border:none; border-radius:8px; background:var(--acc); color:#fff;
+    font-size:15px; cursor:pointer; }
+  .pulse { animation:pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity:.45; } }
+  @media (max-width:760px){ main { flex-direction:column; } aside { width:100%; border-left:none; border-top:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div id="joinOverlay"><div class="card">
+  <h2>🎬 Watch Party</h2>
+  <p style="color:var(--dim);font-size:13px;margin-top:6px">Synced playback — anyone can pause. Volume is yours alone.</p>
+  <input id="nickInput" placeholder="your nickname" maxlength="24">
+  <button id="joinBtn">Join room</button>
+</div></div>
+
+<header>
+  <h1>🎬 Watch Party</h1>
+  <span id="fileName">nothing selected yet</span>
+</header>
+<main>
+  <section id="playerWrap">
+    <div id="status"></div>
+    <video id="video" controls playsinline></video>
+    <div id="clickCatch">▶ &nbsp;Click to sync into playback</div>
+    <div class="trackbar">
+      <label>Audio</label><select id="audioSel" disabled><option>default</option></select>
+      <label>Subtitles</label><select id="subSel"><option value="-1">Off</option></select>
+      <button id="addSub" title="upload a .srt/.vtt/.ass for everyone">+ sub file</button><input type="file" id="subFile" accept=".srt,.vtt,.ass,.ssa" hidden>
+      <label>Sub delay</label><button id="subMinus" title="subs appear 0.5s earlier">&minus;0.5s</button><span id="subOff" title="click to reset" style="cursor:pointer;min-width:38px;text-align:center">0.0s</span><button id="subPlus" title="subs appear 0.5s later">+0.5s</button>
+      <span id="modeTag" style="color:var(--dim);margin-left:auto"></span>
+    </div>
+  </section>
+  <aside>
+    <h3>Library <button id="refresh" title="rescan media folder">⟳ refresh</button></h3>
+    <ul id="lib"></ul>
+    <h3>Watching now</h3>
+    <div id="viewersBox"></div>
+  </aside>
+</main>
+<div id="toasts"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video');
+const socket = io();
+let nick = localStorage.getItem('wp_nick') || '';
+let hls = null, loadedId = null, last = null, offset = 0;
+let sup = { play:0, pause:0, seek:0 };
+let curInfo = null;
+
+// ---- join ----
+$('nickInput').value = nick;
+function join(){
+  nick = $('nickInput').value.trim() || 'anon';
+  localStorage.setItem('wp_nick', nick);
+  socket.emit('join', nick);
+  $('joinOverlay').style.display = 'none';
+}
+$('joinBtn').onclick = join;
+$('nickInput').onkeydown = e => { if (e.key === 'Enter') join(); };
+socket.on('connect', () => { if ($('joinOverlay').style.display === 'none') socket.emit('join', nick); });
+
+// ---- library ----
+async function loadLib(){
+  const r = await fetch('/api/library'); const d = await r.json();
+  const ul = $('lib'); ul.innerHTML = '';
+  if (!d.files.length) ul.innerHTML = '<li class="empty">No videos found. Drop files into the media/ folder on the host PC, then refresh.</li>';
+  for (const f of d.files) {
+    const li = document.createElement('li');
+    li.textContent = f;
+    li.dataset.rel = f;
+    if (curInfo && curInfo.rel === f) li.classList.add('active');
+    li.onclick = () => socket.emit('select', f);
+    ul.appendChild(li);
+  }
+}
+$('refresh').onclick = loadLib;
+loadLib();
+
+// ---- helpers ----
+function fmt(t){ t = Math.max(0, t|0); const h=(t/3600)|0, m=((t%3600)/60)|0, s=t%60;
+  return (h? h+':'+String(m).padStart(2,'0') : m) + ':' + String(s).padStart(2,'0'); }
+function toast(msg){
+  const d = document.createElement('div'); d.className = 'toast'; d.textContent = msg;
+  $('toasts').appendChild(d); setTimeout(() => d.remove(), 4000);
+}
+function status(msg, pulse){
+  const el = $('status');
+  el.style.display = msg ? 'block' : 'none';
+  el.textContent = msg || '';
+  el.classList.toggle('pulse', !!pulse);
+}
+
+// ---- file / media loading ----
+socket.on('file', inf => {
+  curInfo = inf;
+  document.querySelectorAll('#lib li').forEach(li => li.classList.toggle('active', !!inf && li.dataset.rel === inf.rel));
+  if (!inf) { $('fileName').textContent = 'nothing selected yet'; return; }
+  $('fileName').textContent = inf.rel + (inf.duration ? ' · ' + fmt(inf.duration) : '');
+  if (inf.status === 'preparing') status('Preparing tracks… (remuxing for track switching)', true);
+  else if (inf.status === 'error') status('⚠ ' + inf.message);
+  else { status(inf.message || ''); loadMedia(inf); }
+});
+
+function loadMedia(inf){
+  if (loadedId === inf.id) { setupSubs(inf); return; }
+  loadedId = inf.id;
+  chosenSub = 'auto'; subOffset = 0;
+  if (hls) { hls.destroy(); hls = null; }
+  video.pause(); video.removeAttribute('src');
+  [...video.querySelectorAll('track')].forEach(t => t.remove());
+  video.load();
+  $('modeTag').textContent = inf.mode === 'hls' ? 'multi-track stream' : 'direct stream';
+
+  if (inf.mode === 'hls') {
+    if (window.Hls && Hls.isSupported()) {
+      hls = new Hls({ maxBufferLength: 30, startPosition: 0 });
+      hls.loadSource('/hls/' + inf.id + '/master.m3u8');
+      hls.attachMedia(video);
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => setupAudio(inf));
+      hls.on(Hls.Events.MANIFEST_PARSED, () => applySync(true));
+      hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) { status('⚠ playback error: ' + d.type); hls.destroy(); hls = null; } });
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = '/hls/' + inf.id + '/master.m3u8'; // Safari native
+    } else status('⚠ this browser cannot play HLS');
+  } else {
+    video.src = '/stream/' + inf.id;
+    setupAudio(inf);
+    video.addEventListener('loadedmetadata', () => applySync(true), { once: true });
+  }
+  setupSubs(inf);
+}
+
+// ---- audio tracks ----
+function setupAudio(inf){
+  const sel = $('audioSel'); sel.innerHTML = '';
+  const tracks = hls ? hls.audioTracks : [];
+  if (hls && tracks.length > 1) {
+    tracks.forEach((t, i) => {
+      const o = document.createElement('option'); o.value = i;
+      o.textContent = (inf.audio && inf.audio[i]) || t.name || ('Track ' + (i+1));
+      sel.appendChild(o);
+    });
+    sel.value = hls.audioTrack >= 0 ? hls.audioTrack : 0;
+    sel.disabled = false;
+  } else {
+    const o = document.createElement('option');
+    o.textContent = (inf.audio && inf.audio[0]) || 'default';
+    sel.appendChild(o); sel.disabled = true;
+  }
+}
+$('audioSel').onchange = () => { if (hls) hls.audioTrack = +$('audioSel').value; };
+
+// ---- subtitles ----
+let chosenSub = 'auto';   // remembers your pick across updates
+let subOffset = 0;        // your local subtitle delay (seconds)
+
+function setupSubs(inf){
+  const sel = $('subSel');
+  const subs = inf.subs || [];
+  sel.innerHTML = '<option value="-1">Off</option>';
+  [...video.querySelectorAll('track')].forEach(t => t.remove());
+  subs.forEach((s, i) => {
+    const tr = document.createElement('track');
+    tr.kind = 'subtitles'; tr.label = s.name; tr.src = s.url;
+    tr.addEventListener('load', applySubOffset);
+    video.appendChild(tr);
+    const o = document.createElement('option'); o.value = i; o.textContent = s.name;
+    sel.appendChild(o);
+  });
+  sel.onchange = () => {
+    const want = +sel.value;
+    chosenSub = want >= 0 && subs[want] ? subs[want].url : 'off';
+    for (let i = 0; i < video.textTracks.length; i++)
+      video.textTracks[i].mode = i === want ? 'showing' : 'disabled';
+    setTimeout(applySubOffset, 400);
+  };
+  let idx = subs.findIndex(s => s.url === chosenSub);
+  if (chosenSub === 'off') idx = -1;
+  else if (idx < 0) idx = subs.length ? 0 : -1;
+  sel.value = idx;
+  for (let i = 0; i < video.textTracks.length; i++)
+    video.textTracks[i].mode = i === idx ? 'showing' : 'disabled';
+}
+
+// ---- upload a subtitle file (shared with the whole room) ----
+$('addSub').onclick = () => $('subFile').click();
+$('subFile').onchange = async () => {
+  const f = $('subFile').files[0]; if (!f) return;
+  const r = await fetch('/api/subtitle?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
+  if (r.ok) toast('subtitle "' + f.name + '" added for everyone');
+  else toast('⚠ ' + ((await r.json()).error || 'upload failed'));
+  $('subFile').value = '';
+};
+
+// ---- subtitle delay / realign (local: only affects YOUR screen) ----
+function applySubOffset(){
+  $('subOff').textContent = subOffset.toFixed(1) + 's';
+  for (const tt of video.textTracks) {
+    if (!tt.cues) continue;
+    for (const c of tt.cues) {
+      if (c._os === undefined) { c._os = c.startTime; c._oe = c.endTime; }
+      c.startTime = Math.max(0, c._os + subOffset);
+      c.endTime = Math.max(0.1, c._oe + subOffset);
+    }
+  }
+}
+$('subMinus').onclick = () => { subOffset -= 0.5; applySubOffset(); };
+$('subPlus').onclick  = () => { subOffset += 0.5; applySubOffset(); };
+$('subOff').onclick   = () => { subOffset = 0;    applySubOffset(); };
+
+// ---- sync ----
+socket.on('sync', d => {
+  offset = d.serverNow - Date.now();
+  last = d;
+  if (d.action && d.by && d.by !== nick) {
+    if (d.action === 'play') toast(d.by + ' ▶ resumed');
+    else if (d.action === 'pause') toast(d.by + ' ⏸ paused at ' + fmt(d.position));
+    else if (d.action === 'seek') toast(d.by + ' ⏩ jumped to ' + fmt(d.position));
+    else if (d.action === 'change') toast(d.by + ' changed the video');
+  }
+  applySync(true);
+});
+function expectedPos(){
+  if (!last) return 0;
+  return last.playing ? last.position + (Date.now() + offset - last.at) / 1000 : last.position;
+}
+function applySync(force){
+  if (!last || !loadedId || video.readyState === 0) return;
+  const exp = expectedPos();
+  if (force ? Math.abs(video.currentTime - exp) > 0.5 : Math.abs(video.currentTime - exp) > 1.2) {
+    sup.seek++; video.currentTime = exp;
+  }
+  if (last.playing && video.paused) {
+    sup.play++;
+    video.play().catch(() => { sup.play = Math.max(0, sup.play - 1); $('clickCatch').style.display = 'flex'; });
+  } else if (!last.playing && !video.paused) { sup.pause++; video.pause(); }
+}
+setInterval(() => { if (last && last.playing) applySync(false); }, 2000);
+$('clickCatch').onclick = () => { $('clickCatch').style.display = 'none'; applySync(true); };
+
+// local events -> broadcast (guard against loops from remote-applied actions)
+video.addEventListener('play',  () => { if (sup.play  > 0) { sup.play--;  return; } socket.emit('control', { action:'play',  position: video.currentTime }); });
+video.addEventListener('pause', () => {
+  if (sup.pause > 0) { sup.pause--; return; }
+  if (video.ended || video.seeking) return;
+  socket.emit('control', { action:'pause', position: video.currentTime });
+});
+video.addEventListener('seeked', () => { if (sup.seek > 0) { sup.seek--; return; } socket.emit('control', { action:'seek', position: video.currentTime }); });
+
+// ---- conversion progress ----
+socket.on('progress', p => {
+  if (!curInfo || p.id !== curInfo.id) return;
+  $('modeTag').textContent = p.pct >= 100 ? 'multi-track stream' : 'converting… ' + p.pct + '%';
+});
+
+// ---- viewers ----
+socket.on('viewers', list => {
+  $('viewersBox').innerHTML = list.map(v => '<span>' + v.replace(/</g,'&lt;') + '</span>').join('') || '<span style="color:var(--dim)">nobody yet</span>';
+});
+</script>
+</body>
+</html>
